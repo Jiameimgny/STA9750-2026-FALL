@@ -1,5 +1,1123 @@
 ---
-title: "Mini-Project Placeholder"
+title: "Mini-Project 03 - Where My People At?"
+author: "jiameimgny"
+editor:
+    mode: source
+format:
+    html:
+        code-fold: true
 ---
 
-This is a placeholder for STA9750 Mini-Project 3. Check back soon for more!
+```{=html}
+<style>
+  table { width: auto !important; margin-left: auto; margin-right: auto; }
+  thead th { background: #2c5282; color: white; padding: 6px 12px; }
+  tbody td { padding: 4px 12px; white-space: nowrap; }
+  tbody tr:nth-child(even) { background: #f4f8fb; }
+  tbody tr:hover { background: #e3eefa; }
+  caption { font-weight: bold; font-size: 1.1em; caption-side: top; }
+</style>
+```
+
+
+## Introduction
+
+#### JML Travel Publication 
+#### Welcomed by the New Colossus: An Atlas of American Communities
+
+*November 2026*
+
+This page will explore the patterns of population density within the United States, with an eye towards identifying pockets of high density within the U.S. and important ethnic enclaves. The focus is on one particular demographic group in NYC, the Russian communities. The discussion will revolve around this ethnic group's lives in NYC and how the population increased and spread into the broader USA.
+
+## Data Acquisition and Preparation
+
+```{r}
+#| label: setup
+#| include: false
+#| message: false
+#| warning: false
+library(tidyverse)
+library(tidycensus)
+library(sf)
+library(httr2)
+library(scales)
+
+# Shared settings, defined once
+acs_year   <- 2024
+acs_survey <- "acs5"
+cache_dir  <- "mp03 cache"
+dir.create(cache_dir, showWarnings = FALSE, recursive = TRUE)
+options(tigris_use_cache = TRUE)
+
+theme_set(theme_minimal(base_size = 13) +
+  theme(plot.title = element_text(face = "bold"),
+        panel.grid.minor = element_blank()))
+
+# Table helper: base R + knitr only (no extra packages)
+heat_table <- function(df, caption,
+                       count_cols = NULL, pct_cols = NULL, dec_cols = NULL,
+                       color_cols = NULL, low = "#e8f4fd", high = "#1f77b4") {
+  out <- df
+  for (cc in count_cols) out[[cc]] <- formatC(df[[cc]], format = "f", digits = 0, big.mark = ",")
+  for (cc in pct_cols)   out[[cc]] <- sprintf("%.2f%%", 100 * df[[cc]])
+  for (cc in dec_cols)   out[[cc]] <- sprintf("%.3f", df[[cc]])
+
+  ramp <- grDevices::colorRamp(c(low, high))
+  for (cc in color_cols) {
+    x   <- df[[cc]]
+    rng <- diff(range(x, na.rm = TRUE))
+    pos <- if (rng == 0) rep(0.5, length(x)) else (x - min(x, na.rm = TRUE)) / rng
+    pos[is.na(pos)] <- 0.5
+    m   <- ramp(pos)
+    bg  <- grDevices::rgb(m[, 1], m[, 2], m[, 3], maxColorValue = 255)
+    txt <- ifelse(pos > 0.6, "white", "black")
+    out[[cc]] <- sprintf(
+      '<span style="display:block;background:%s;color:%s;padding:2px 8px;border-radius:4px;text-align:center;">%s</span>',
+      bg, txt, out[[cc]])
+  }
+  knitr::kable(out, format = "html", escape = FALSE, caption = caption,
+               align = ifelse(vapply(df, is.numeric, logical(1)), "c", "l"))
+}
+```
+
+### Fundamentals
+
+#### The Percent of NY Counties' Residents' Ethnicities:
+```{r}
+#| label: county-ny
+#| code-fold: true
+#| code-summary: "Show R code"
+#| message: false
+
+ny_file <- file.path(cache_dir, glue::glue("ny_counties_{acs_year}_{acs_survey}.csv"))
+if (!file.exists(ny_file)) {
+  get_acs(
+    geography = "county",
+    variables = c(korean = "B02018_005", irish = "B04006_049",
+                  mexican = "B03001_004", total = "B01003_001"),
+    state = "NY", year = acs_year, survey = acs_survey, output = "tidy"
+  ) |>
+    write_csv(ny_file)
+}
+
+ny_counties <- read_csv(ny_file, col_types = cols(GEOID = col_character()),
+                        show_col_types = FALSE) |>
+  select(-moe) |>
+  pivot_wider(names_from = variable, values_from = estimate)
+
+ny_tbl <- ny_counties |>
+  slice_max(total, n = 10) |>
+  transmute(County = str_remove(NAME, ", New York"),
+            `Total population` = total,
+            `Korean-American`  = korean  / total,
+            `Mexican-American` = mexican / total,
+            `Irish-American`   = irish   / total)
+
+heat_table(ny_tbl, "Ten most populous New York counties: share of residents by ancestry",
+           count_cols = "Total population",
+           pct_cols   = c("Korean-American", "Mexican-American", "Irish-American"),
+           color_cols = c("Korean-American", "Mexican-American", "Irish-American"),
+           low = "#eaf2f8", high = "#2874a6")
+```
+
+#### Top 10 Most Populous Counties in the U.S.
+```{r}
+#| label: county-us
+#| code-fold: true
+#| code-summary: "Show R code"
+#| message: false
+
+us_county_file <- file.path(cache_dir, glue::glue("us_counties_{acs_year}_{acs_survey}.csv"))
+if (!file.exists(us_county_file)) {
+  get_acs(
+    geography = "county",
+    variables = c(korean = "B02018_005", irish = "B04006_049",
+                  mexican = "B03001_004", total = "B01003_001"),
+    state = state.abb, year = acs_year, survey = acs_survey
+  ) |>
+    write_csv(us_county_file)
+}
+
+us_counties <- read_csv(us_county_file, col_types = cols(GEOID = col_character()),
+                        show_col_types = FALSE) |>
+  select(-moe) |>
+  pivot_wider(names_from = variable, values_from = estimate)
+
+us_tbl <- us_counties |>
+  slice_max(total, n = 10) |>
+  transmute(County = NAME,
+            `Total population` = total,
+            `Korean-American`  = korean  / total,
+            `Mexican-American` = mexican / total,
+            `Irish-American`   = irish   / total)
+
+heat_table(us_tbl, "Ten most populous U.S. counties: share of residents by ancestry",
+           count_cols = "Total population",
+           pct_cols   = c("Korean-American", "Mexican-American", "Irish-American"),
+           color_cols = c("Korean-American", "Mexican-American", "Irish-American"),
+           low = "#eaf2f8", high = "#2874a6")
+```
+
+### The 10 Metro and Micro Areas With the Highest Russian Share
+
+This list includes micropolitan areas, some with fewer than 50,000 residents, so small places can rank high.
+
+```{r}
+#| label: cbsa-data
+#| code-fold: true
+#| code-summary: "Show R code"
+#| message: false
+
+dir.create("data", showWarnings = FALSE)
+
+# Step 1: find the Russian variable code (no cache argument needed)
+v <- load_variables(acs_year, acs_survey)
+
+russian_var <- v |>
+  filter(str_starts(name, "B04006_"),
+         str_detect(label, "!!Russian$"))
+
+print(russian_var)                # should be exactly one row
+stopifnot(nrow(russian_var) == 1)
+russian_code <- russian_var$name  # B04006_064
+
+# Step 2: cached download of the estimates (table, no geometry)
+tab_file <- file.path("data", glue::glue("cbsa_russian_{acs_year}_{acs_survey}.csv"))
+
+if (!file.exists(tab_file)) {
+  cbsa_tab <- get_acs(
+    geography = "cbsa",
+    variables = c(total_pop = "B01003_001",
+                  russian   = russian_code),
+    year      = acs_year,
+    survey    = acs_survey,
+    output    = "tidy"
+  )
+  write_csv(cbsa_tab, tab_file)
+}
+cbsa_tab <- read_csv(tab_file, show_col_types = FALSE)
+
+# Step 3: cached download of the shapefile (only needed for maps)
+shp_file <- file.path(cache_dir, glue::glue("cbsa_shapes_{acs_year}.gpkg"))
+
+if (!file.exists(shp_file)) {
+  cbsa_geo <- get_acs(
+    geography = "cbsa",
+    variables = c(total_pop = "B01003_001"),
+    year      = acs_year,
+    survey    = acs_survey,
+    geometry  = TRUE
+  ) |>
+    select(GEOID, NAME)
+  write_sf(cbsa_geo, shp_file)
+}
+cbsa_geo <- read_sf(shp_file)
+
+# Step 4: wide format and share
+cbsa_wide <- cbsa_tab |>
+  pivot_wider(names_from  = variable,
+              values_from = c(estimate, moe),
+              names_glue  = "{variable}_{.value}") |>
+  mutate(russian_share = russian_estimate / total_pop_estimate)
+
+top_metros <- cbsa_wide |>
+  arrange(desc(russian_share)) |>
+  select(Area = NAME, `Total population` = total_pop_estimate,
+         `Russian ancestry` = russian_estimate, Share = russian_share) |>
+  head(10)
+
+heat_table(top_metros, "Metro and micro areas with the highest Russian-ancestry share",
+           count_cols = c("Total population", "Russian ancestry"),
+           pct_cols   = "Share",
+           color_cols = "Share",
+           low = "#f3e8fd", high = "#7d3c98")
+```
+
+
+### Estimates of Total Ethnically Russian Population in the U.S.
+
+```{r}
+#| label: tract-data
+#| code-fold: true
+#| code-summary: "Show R code"
+#| message: false
+
+get_tracts <- function(st) {
+  tab_file <- file.path(cache_dir, glue::glue("tract_russian_{st}_{acs_year}_{acs_survey}.csv"))
+  shp_file <- file.path(cache_dir, glue::glue("tract_shapes_{st}_{acs_year}.gpkg"))
+
+  if (!file.exists(tab_file) || !file.exists(shp_file)) {
+    raw <- get_acs(
+      geography = "tract",
+      state     = st,
+      variables = c(total_pop = "B01003_001",
+                    russian   = russian_code),
+      year      = acs_year,
+      survey    = acs_survey,
+      geometry  = TRUE,
+      output    = "tidy"
+    )
+    # write the shapes first, the table last, so a half-finished state gets redone
+    raw |> select(GEOID) |> distinct(GEOID, .keep_all = TRUE) |> write_sf(shp_file)
+    raw |> st_drop_geometry() |> write_csv(tab_file)
+  }
+  invisible(st)
+}
+
+states <- c(state.abb, "DC")
+walk(states, get_tracts)
+
+# Read everything back from the cache
+tract_tab <- states |>
+  map(\(st) read_csv(
+    file.path(cache_dir, glue::glue("tract_russian_{st}_{acs_year}_{acs_survey}.csv")),
+    col_types = cols(GEOID = col_character()),
+    show_col_types = FALSE)) |>
+  list_rbind()
+
+tract_geo <- states |>
+  map(\(st) read_sf(file.path(cache_dir, glue::glue("tract_shapes_{st}_{acs_year}.gpkg")))) |>
+  list_rbind() |>
+  st_as_sf()
+
+# Total of each variable across all tracts (people, not rows)
+tract_totals <- tract_tab |>
+  group_by(variable) |>
+  summarize(tracts = n(),
+            people = sum(estimate, na.rm = TRUE))
+tract_totals
+
+tract_russian_total <- tract_totals$people[tract_totals$variable == "russian"]
+tract_pop_total     <- tract_totals$people[tract_totals$variable == "total_pop"]
+```
+
+Using the unique identifier for the Russian ethnicity, B04006_064, the total Russian population is `r comma(tract_russian_total)`. This number is acquired from the census data, tract-level, based on the latest ACS-5. Compared to the total population across the nation, `r comma(tract_pop_total)`, this ethnic group is minuscule in terms of size, at about `r percent(tract_russian_total / tract_pop_total, 0.1)` of residents.
+
+
+### NYC 2020 Neighborhood Tabulation Areas 
+```{r}
+#| label: nta-data
+#| code-fold: true
+#| code-summary: "Show R code"
+
+#Obtained link from NYC 2020 NTAs
+load_nyc_nta <- function(
+    nta_url = "https://s-media.nyc.gov/agencies/dcp/assets/files/zip/data-tools/bytes/neighborhood-tabulation-areas/nynta2020_26d.zip",   
+    data_dir = file.path("data", "mp03")
+) {
+  # 1. Create the directory if needed
+  dir.create(data_dir, showWarnings = FALSE, recursive = TRUE)
+
+  zip_file <- file.path(data_dir, "nyc_nta_2020.zip")
+  unzip_dir <- file.path(data_dir, "nyc_nta_2020")
+
+  # 2. Download only if the data isn't already there
+  if (!dir.exists(unzip_dir) ||
+      length(list.files(unzip_dir, pattern = "\\.shp$", recursive = TRUE)) == 0) {
+
+    if (!file.exists(zip_file)) {
+      download.file(nta_url, destfile = zip_file, mode = "wb")   # "wb" matters on Windows
+    }
+
+    # 3. Unzip into its own directory
+    unzip(zip_file, exdir = unzip_dir)
+  }
+
+  # 4. Find and read the .shp (it may sit in a subfolder inside the zip)
+  shp_path <- list.files(unzip_dir, pattern = "\\.shp$",
+                         recursive = TRUE, full.names = TRUE)
+  stopifnot(length(shp_path) == 1)
+  nta <- read_sf(shp_path)
+
+  # 5. Keep only useful columns
+  nta <- nta |>
+    select(any_of(c("BoroName", "NTA2020", "NTAName", "NTAType", "geometry"))) |>
+    filter(NTAType == "0")
+
+  # Match the CRS tidycensus uses (NAD83) so later joins and overlays line up
+  nta <- st_transform(nta, st_crs(4269))
+
+  # 6. Return
+  nta
+}
+
+nyc_nta <- load_nyc_nta()
+nrow(nyc_nta)
+```
+
+The NYC Department of City Planning defines `r nrow(nyc_nta)` residential Neighborhood Tabulation Areas (NTAs), which serve as the neighborhood unit for the rest of this analysis.
+
+
+### Representation of Ethnically Russians in NYC NTAs
+
+Given the identified NTAs in NYC and the tract level population, the aggregation of the ethnicity's population counts can be broken down to a granular level, by neighborhood.
+```{r}
+#| label: nta-aggregate
+#| code-fold: true
+#| code-summary: "Show R code"
+#| message: false
+#| warning: false
+
+tract_wide <- tract_tab |>
+  pivot_wider(names_from  = variable,
+              values_from = c(estimate, moe),
+              names_glue  = "{variable}_{.value}") |>
+  mutate(russian_share = russian_estimate / total_pop_estimate)
+
+# 1. Keep only NYC's five counties (FIPS 36005 Bronx, 36047 Kings, 36061 New York,
+#    36081 Queens, 36085 Richmond) so the join is small and fast
+nyc_counties <- c("36005", "36047", "36061", "36081", "36085")
+
+nyc_tracts <- tract_geo |>
+  filter(str_sub(GEOID, 1, 5) %in% nyc_counties) |>
+  left_join(tract_wide, by = "GEOID")
+
+# 2. Put both layers in the same projected CRS (feet, NY State Plane)
+nyc_tracts <- st_transform(st_make_valid(nyc_tracts), 2263)
+nta_proj   <- st_transform(st_make_valid(nyc_nta), 2263)
+
+# 3. Spatial join: each tract goes to the NTA it overlaps most
+tract_to_nta <- st_join(
+  nyc_tracts,
+  nta_proj |> select(NTA2020),
+  join    = st_intersects,
+  largest = TRUE
+)
+
+# 4. Aggregate without geometry
+nta_pop <- tract_to_nta |>
+  st_drop_geometry() |>
+  filter(!is.na(NTA2020)) |>
+  group_by(NTA2020) |>
+  summarize(
+    n_tracts           = n(),
+    total_pop_estimate = sum(total_pop_estimate, na.rm = TRUE),
+    russian_estimate   = sum(russian_estimate,   na.rm = TRUE),
+    total_pop_moe      = sqrt(sum(total_pop_moe^2, na.rm = TRUE)),
+    russian_moe        = sqrt(sum(russian_moe^2,   na.rm = TRUE)),
+    .groups = "drop"
+  ) |>
+  mutate(russian_share = russian_estimate / total_pop_estimate)
+
+# 5. Reconnect to the NTA geometry
+nta_sf <- nta_proj |>
+  left_join(nta_pop, by = "NTA2020")
+
+nta_top <- nta_sf |>
+  st_drop_geometry() |>
+  arrange(desc(russian_share)) |>
+  select(Neighborhood = NTAName, Borough = BoroName,
+         `Total population` = total_pop_estimate,
+         `Russian ancestry` = russian_estimate,
+         Share = russian_share) |>
+  head(10)
+
+top_nta <- nta_top |> slice(1)
+
+heat_table(nta_top, "NYC neighborhoods with the highest Russian-ancestry share",
+           count_cols = c("Total population", "Russian ancestry"),
+           pct_cols   = "Share",
+           color_cols = "Share",
+           low = "#f3e8fd", high = "#7d3c98")
+```
+
+`r top_nta$Neighborhood` (`r top_nta$Borough`) has the highest concentration, with `r percent(top_nta$Share, 0.1)` of residents reporting Russian ancestry.
+
+
+### Obtain NYC Primary Land Use Tax Output Data
+
+The function "download_pluto" is created to acquire the PLUTO data in a paginated fashion using the public API from NYC Open Data.
+```{r}
+#| label: pluto-download
+#| code-fold: true
+#| code-summary: "Show R code"
+#| message: false
+
+pluto_cols <- c("borocode", "borough", "block", "lot", "bbl", "bct2020",
+                "unitsres", "unitstotal", "resarea", "officearea", "comarea",
+                "retailarea", "bldgarea", "lotarea", "landuse", "numfloors")
+
+download_pluto <- function(
+    select_cols = pluto_cols,
+    base_url    = "https://data.cityofnewyork.us/resource/64uk-42ks.csv",
+    data_dir    = file.path("data", "mp03"),
+    page_size   = 50000
+) {
+  # 1. Cache check
+  dir.create(data_dir, showWarnings = FALSE, recursive = TRUE)
+  pluto_file <- file.path(data_dir, "nyc_pluto.csv")
+
+  if (!file.exists(pluto_file)) {
+    pages  <- list()
+    offset <- 0
+
+    # 2. Page through the API
+    repeat {
+      resp <- request(base_url) |>
+        req_url_query(`$select` = paste(select_cols, collapse = ","),
+                      `$order`  = ":id",          # stable order so pages don't overlap
+                      `$limit`  = page_size,
+                      `$offset` = offset) |>
+        req_user_agent("STA9750 student project") |>
+        req_retry(max_tries = 4) |>
+        req_perform()
+
+      # read everything as text so pages with different inferred types can be combined
+      page <- read_csv(I(resp_body_string(resp)),
+                       col_types = cols(.default = col_character()),
+                       show_col_types = FALSE)
+
+      pages[[length(pages) + 1]] <- page
+      message("Downloaded rows ", offset + 1, " to ", offset + nrow(page))
+
+      # A short page means we've reached the end
+      if (nrow(page) < page_size) break
+
+      offset <- offset + page_size
+      Sys.sleep(1)    # be polite to the server
+    }
+
+    # 3. Combine and 4. save
+    pluto <- bind_rows(pages)
+    write_csv(pluto, pluto_file)
+  }
+
+  # Read from the saved copy, converting column types
+  read_csv(pluto_file, show_col_types = FALSE)
+}
+
+pluto <- download_pluto()
+nrow(pluto)
+```
+
+PLUTO contains `r comma(nrow(pluto))` tax lots. A tax lot is one parcel of land, so each row is a parcel, not a building or a housing unit: a lot can hold several buildings, one house, or none at all.
+
+## Exploratory Analysis
+
+### The NYC Census Tract With the Most Office Floor Area
+```{r}
+#| label: q1-office
+#| code-fold: true
+#| code-summary: "Show R code"
+
+# Build a tract-level key using the 11-character GEOID.
+# PLUTO borough codes: 1 = Manhattan, 2 = Bronx, 3 = Brooklyn, 4 = Queens, 5 = Staten Island
+boro_to_county <- c("1" = "061", "2" = "005", "3" = "047", "4" = "081", "5" = "085")
+
+pluto_clean <- pluto |>
+  filter(!is.na(bct2020)) |>
+  mutate(
+    bct   = sprintf("%07.0f", as.numeric(bct2020)),
+    GEOID = paste0("36", unname(boro_to_county[str_sub(bct, 1, 1)]), str_sub(bct, 2, 7)),
+    across(c(unitsres, resarea, officearea, comarea, bldgarea, numfloors),
+           \(x) replace_na(as.numeric(x), 0))
+  )
+
+pluto_tract <- pluto_clean |>
+  group_by(GEOID) |>
+  summarize(unitsres   = sum(unitsres),
+            resarea    = sum(resarea),
+            officearea = sum(officearea),
+            comarea    = sum(comarea),
+            max_floors = max(numfloors),
+            .groups = "drop")
+
+# Lookup from tract to NTA (from the spatial join above)
+nta_names <- nyc_nta |> st_drop_geometry() |> select(NTA2020, NTAName, BoroName)
+tract_lookup <- tract_to_nta |> st_drop_geometry() |>
+  select(GEOID, NTA2020) |> left_join(nta_names, by = "NTA2020")
+
+q1 <- pluto_tract |>
+  arrange(desc(officearea)) |>
+  left_join(tract_lookup, by = "GEOID") |>
+  select(Tract = GEOID, Neighborhood = NTAName, Borough = BoroName,
+         `Office area (sq ft)` = officearea) |>
+  head(5)
+
+heat_table(q1, "Census tracts with the most office floor area",
+           count_cols = "Office area (sq ft)",
+           color_cols = "Office area (sq ft)")
+```
+
+Tract `r q1$Tract[1]` in `r q1$Neighborhood[1]` (`r q1$Borough[1]`) has the most office floor area in the city, at `r comma(q1[["Office area (sq ft)"]][1])` square feet.
+
+### The NYC NTA With the Most Residential Units
+
+```{r}
+#| label: q2-units
+#| code-fold: true
+#| code-summary: "Show R code"
+
+nta_units <- pluto_tract |>
+  left_join(tract_lookup, by = "GEOID") |>
+  filter(!is.na(NTA2020)) |>
+  group_by(NTA2020, NTAName, BoroName) |>
+  summarize(unitsres = sum(unitsres), .groups = "drop") |>
+  arrange(desc(unitsres))
+
+q2 <- nta_units |>
+  select(Neighborhood = NTAName, Borough = BoroName,
+         `Residential units` = unitsres) |>
+  head(5)
+
+heat_table(q2, "Neighborhoods with the most residential units",
+           count_cols = "Residential units",
+           color_cols = "Residential units",
+           low = "#e9f7ef", high = "#1e8449")
+```
+
+`r q2$Neighborhood[1]` in `r q2$Borough[1]` has the most residential units of any NTA, with `r comma(q2[["Residential units"]][1])`.
+
+### The NYC Census Tract With the Highest Population Density
+
+Population comes from the ACS, and residential floor area and units come from PLUTO. Tracts with very little residential space (for example, tracts dominated by offices, parks, dorms or institutions) can produce extreme ratios. The unfiltered rankings are shown first, and then repeated after excluding the lowest 10% of tracts by residential floor area and by residential units.
+
+```{r}
+#| label: q3-density-sqft
+#| code-fold: true
+#| code-summary: "Show R code"
+
+tract_dens <- tract_wide |>
+  inner_join(pluto_tract, by = "GEOID") |>
+  filter(total_pop_estimate > 0, resarea > 0, unitsres > 0) |>
+  mutate(pop_per_sqft = total_pop_estimate / resarea,
+         pop_per_1000sqft = pop_per_sqft * 1000,
+         pop_per_unit = total_pop_estimate / unitsres) |>
+  left_join(tract_lookup, by = "GEOID")
+
+q3a <- tract_dens |>
+  arrange(desc(pop_per_sqft)) |>
+  select(Tract = GEOID, Neighborhood = NTAName, Population = total_pop_estimate,
+         `Residential sq ft` = resarea,
+         `People per 1,000 sq ft` = pop_per_1000sqft) |>
+  head(5)
+
+top_raw_units <- tract_dens |> filter(GEOID == q3a$Tract[1]) |> pull(unitsres)
+
+heat_table(q3a, "Unfiltered: highest population per 1,000 square feet of residential space",
+           count_cols = c("Population", "Residential sq ft"),
+           dec_cols   = "People per 1,000 sq ft",
+           color_cols = "People per 1,000 sq ft",
+           low = "#fff4e5", high = "#d35400")
+```
+
+```{r}
+#| label: q3-density-unit
+#| code-fold: true
+#| code-summary: "Show R code"
+
+q3b <- tract_dens |>
+  arrange(desc(pop_per_unit)) |>
+  select(Tract = GEOID, Neighborhood = NTAName, Population = total_pop_estimate,
+         `Residential units` = unitsres, `People per unit` = pop_per_unit) |>
+  head(5)
+
+heat_table(q3b, "Unfiltered: highest population per residential unit",
+           count_cols = c("Population", "Residential units"),
+           dec_cols   = "People per unit",
+           color_cols = "People per unit",
+           low = "#fdecea", high = "#c0392b")
+```
+
+```{r}
+#| label: q3-density-sqft-filtered
+#| code-fold: true
+#| code-summary: "Show R code"
+
+# Drop the lowest 10% of tracts by residential area and by residential units
+tract_dens_f <- tract_dens |>
+  filter(resarea  > quantile(resarea,  0.10),
+         unitsres > quantile(unitsres, 0.10))
+
+q3a_f <- tract_dens_f |>
+  arrange(desc(pop_per_sqft)) |>
+  select(Tract = GEOID, Neighborhood = NTAName, Population = total_pop_estimate,
+         `Residential sq ft` = resarea,
+         `People per 1,000 sq ft` = pop_per_1000sqft) |>
+  head(5)
+
+heat_table(q3a_f, "Filtered: highest population per 1,000 square feet of residential space",
+           count_cols = c("Population", "Residential sq ft"),
+           dec_cols   = "People per 1,000 sq ft",
+           color_cols = "People per 1,000 sq ft",
+           low = "#fff4e5", high = "#d35400")
+```
+
+```{r}
+#| label: q3-density-unit-filtered
+#| code-fold: true
+#| code-summary: "Show R code"
+
+q3b_f <- tract_dens_f |>
+  arrange(desc(pop_per_unit)) |>
+  select(Tract = GEOID, Neighborhood = NTAName, Population = total_pop_estimate,
+         `Residential units` = unitsres, `People per unit` = pop_per_unit) |>
+  head(5)
+
+heat_table(q3b_f, "Filtered: highest population per residential unit",
+           count_cols = c("Population", "Residential units"),
+           dec_cols   = "People per unit",
+           color_cols = "People per unit",
+           low = "#fdecea", high = "#c0392b")
+```
+
+**Unfiltered.** The highest population per square foot is in `r q3a$Neighborhood[1]` (tract `r q3a$Tract[1]`). That tract has `r comma(q3a$Population[1])` residents but only `r top_raw_units` residential units (`r comma(q3a[["Residential sq ft"]][1])` square feet) in PLUTO. It most likely reflects people living in group or institutional housing that PLUTO's residential fields do not capture, not genuine crowding, so the filtered ranking is the one to rely on.
+
+**Filtered.** After excluding the lowest 10% of tracts, the highest density per square foot of residential space is in `r q3a_f$Neighborhood[1]` (about `r round(q3a_f[["People per 1,000 sq ft"]][1], 1)` people per 1,000 square feet, or one person per `r round(1000 / q3a_f[["People per 1,000 sq ft"]][1])` square feet). The highest number of people per residential unit is in `r q3b_f$Neighborhood[1]` (`r round(q3b_f[["People per unit"]][1], 2)` people per unit). `r if (q3a_f$Tract[1] == q3b_f$Tract[1]) "The same tract tops both measures, so the answer does not change." else "The two measures pick different tracts, so the answer does change depending on how density is measured."`
+
+### Top 5 non-NYC Metros With the Largest Share of Russian Population
+
+To keep small and noisy places out, metros must have at least 100,000 residents and a margin of error below 30% of the Russian-ancestry estimate.
+
+```{r}
+#| label: q4-metros
+#| code-fold: true
+#| code-summary: "Show R code"
+
+q4_raw <- cbsa_wide |>
+  filter(!str_detect(NAME, "New York-Newark"),
+         total_pop_estimate >= 100000,
+         russian_estimate > 0,
+         russian_moe / russian_estimate < 0.3) |>
+  arrange(desc(russian_share)) |>
+  head(5)
+
+q4 <- q4_raw |>
+  select(Metro = NAME, `Total population` = total_pop_estimate,
+         `Russian ancestry` = russian_estimate, `Margin of error` = russian_moe,
+         Share = russian_share)
+
+heat_table(q4, "Metros with the largest Russian-ancestry share (excluding NYC)",
+           count_cols = c("Total population", "Russian ancestry", "Margin of error"),
+           pct_cols   = "Share",
+           color_cols = "Share",
+           low = "#f3e8fd", high = "#7d3c98")
+```
+
+### The Distribution of the Russian Ethnicity in a Large non-NYC City
+
+Bridgeport-Stamford-Danbury is the largest metro in the top five above, so it is the main example. Bismarck, which has the highest Russian share but is far smaller, is shown for contrast.
+
+```{r}
+#| label: q5-setup
+#| code-fold: true
+#| code-summary: "Show R code"
+#| message: false
+
+anc_file <- file.path(cache_dir, glue::glue("cbsa_B04006_{acs_year}_{acs_survey}.csv"))
+if (!file.exists(anc_file)) {
+  get_acs(geography = "cbsa", table = "B04006", year = acs_year, survey = acs_survey) |>
+    write_csv(anc_file)
+}
+anc <- read_csv(anc_file, col_types = cols(GEOID = col_character()), show_col_types = FALSE)
+
+anc_labels <- v |>
+  filter(str_starts(name, "B04006_")) |>
+  mutate(ancestry = str_extract(label, "[^!]+$")) |>
+  select(variable = name, ancestry)
+
+# Ancestry shares for one metro, largest first (leaf categories only)
+ancestry_data <- function(metro_name) {
+  metro_pop <- cbsa_wide |>
+    filter(str_detect(NAME, fixed(metro_name))) |> pull(total_pop_estimate)
+
+  anc |>
+    filter(str_detect(NAME, fixed(metro_name))) |>
+    left_join(anc_labels, by = "variable") |>
+    filter(!is.na(ancestry), !str_ends(ancestry, ":"), ancestry != "Total") |>
+    mutate(share = estimate / metro_pop) |>
+    arrange(desc(estimate))
+}
+
+plot_ancestry <- function(d, metro_name) {
+  d |>
+    slice_max(estimate, n = 15) |>
+    ggplot(aes(share, reorder(ancestry, share), fill = share)) +
+    geom_col(show.legend = FALSE) +
+    scale_fill_viridis_c(option = "plasma", end = 0.9) +
+    scale_x_continuous(labels = percent) +
+    labs(title = paste("Largest reported ancestries:", metro_name),
+         x = "Share of metro population", y = NULL)
+}
+```
+
+#### Bridgeport-Stamford-Danbury, CT Metro Area
+```{r}
+#| label: q5-bridgeport
+#| code-fold: true
+#| code-summary: "Show R code"
+
+metro_b <- "Bridgeport-Stamford-Danbury, CT Metro Area"
+d_b <- ancestry_data(metro_b)
+plot_ancestry(d_b, metro_b)
+```
+
+The most commonly reported ancestry in this metro is `r d_b$ancestry[1]` (`r percent(d_b$share[1], 0.1)` of residents), followed by `r d_b$ancestry[2]` (`r percent(d_b$share[2], 0.1)`) and `r d_b$ancestry[3]` (`r percent(d_b$share[3], 0.1)`). Russian ancestry accounts for `r percent(d_b$share[d_b$ancestry == "Russian"], 0.1)` of residents and ranks number `r which(d_b$ancestry == "Russian")` among reported ancestries. Shares do not add to 100% because people can report more than one ancestry and some report none.
+
+#### Scranton--Wilkes-Barre, PA Metro Area
+```{r}
+#| label: q5-scranton
+#| code-fold: true
+#| code-summary: "Show R code"
+
+metro_s <- "Scranton--Wilkes-Barre, PA Metro Area"
+d_s <- ancestry_data(metro_s)
+plot_ancestry(d_s, metro_s)
+```
+
+#### Bismarck, ND Metro Area
+```{r}
+#| label: q5-bismarck
+#| code-fold: true
+#| code-summary: "Show R code"
+
+metro_k <- "Bismarck, ND Metro Area"
+d_k <- ancestry_data(metro_k)
+plot_ancestry(d_k, metro_k)
+```
+
+In Bismarck, Russian ancestry (`r percent(d_k$share[d_k$ancestry == "Russian"], 0.1)` of residents) ranks number `r which(d_k$ancestry == "Russian")` among reported ancestries, so it is a much larger part of the local mix than in the large Connecticut metro.
+
+### Comparison of U.S. Residents With Russian Ethnicity Living in NY vs Other Metros
+
+```{r}
+#| label: q6-us-share
+#| code-fold: true
+#| code-summary: "Show R code"
+#| message: false
+
+us_file <- file.path(cache_dir, glue::glue("us_russian_{acs_year}_{acs_survey}.csv"))
+if (!file.exists(us_file)) {
+  get_acs(geography = "us",
+          variables = c(total_pop = "B01003_001", russian = russian_code),
+          year = acs_year, survey = acs_survey) |>
+    write_csv(us_file)
+}
+us_tab <- read_csv(us_file, show_col_types = FALSE)
+us_russian <- us_tab |> filter(variable == "russian") |> pull(estimate)
+
+nyc_city  <- sum(nta_pop$russian_estimate)          # five boroughs
+ny_metro  <- cbsa_wide |> filter(str_detect(NAME, "New York-Newark")) |> pull(russian_estimate)
+
+pct_city  <- nyc_city / us_russian
+pct_metro <- ny_metro / us_russian
+
+other_metros <- cbsa_wide |>
+  filter(!str_detect(NAME, "New York-Newark")) |>
+  slice_max(russian_estimate, n = 5) |>
+  transmute(NAME, russian_estimate, pct_of_us = russian_estimate / us_russian)
+
+q6 <- bind_rows(
+  tibble(Area = "New York City (five boroughs)",     `Russian ancestry` = nyc_city),
+  tibble(Area = "New York metro area (includes NYC)", `Russian ancestry` = ny_metro),
+  other_metros |> transmute(Area = NAME, `Russian ancestry` = russian_estimate)
+) |>
+  mutate(`Share of US total` = `Russian ancestry` / us_russian)
+
+heat_table(q6,
+           paste0("Where US Russian-ancestry residents live (US total: ",
+                  format(us_russian, big.mark = ","), ")"),
+           count_cols = "Russian ancestry",
+           pct_cols   = "Share of US total",
+           color_cols = "Share of US total",
+           low = "#e8f8f5", high = "#117864")
+```
+
+`r percent(pct_city, 0.1)` of all U.S. residents reporting Russian ancestry live in New York City itself. The New York metro area as a whole, which includes the city plus its suburbs and northern New Jersey, holds `r percent(pct_metro, 0.1)`, so the rest of the metro area outside the five boroughs accounts for `r percent(pct_metro - pct_city, 0.1)`. The next largest metros are `r paste0(other_metros$NAME[1:3], " (", percent(other_metros$pct_of_us[1:3], 0.1), ")", collapse = "; ")`.
+
+The U.S.-level estimate (`r comma(us_russian)`) differs from the sum of the tract estimates (`r comma(tract_russian_total)`) by `r comma(abs(us_russian - tract_russian_total))` people, because the Census Bureau estimates each geographic level separately.
+
+### The Relationship Between Population and Housing Across NYC Tracts
+
+```{r}
+#| label: q7-relationship
+#| code-fold: true
+#| code-summary: "Show R code"
+#| warning: false
+
+tract_rel <- tract_dens |> filter(unitsres > 0)
+
+ggplot(tract_rel, aes(unitsres, total_pop_estimate)) +
+  geom_point(alpha = 0.25, color = "#2c5282") +
+  geom_smooth(method = "lm", se = FALSE, color = "#c0392b") +
+  geom_smooth(method = "loess", se = FALSE, linetype = "dashed", color = "#1e8449") +
+  scale_x_continuous(labels = comma) +
+  scale_y_continuous(labels = comma) +
+  labs(title = "Population vs. residential units by tract",
+       subtitle = "Solid red: linear fit. Dashed green: flexible (loess) fit.",
+       x = "Residential units in tract", y = "Population (ACS-5)")
+
+m_lin    <- lm(total_pop_estimate ~ unitsres, data = tract_rel)
+r2_units <- summary(m_lin)$r.squared
+r2_area  <- summary(lm(total_pop_estimate ~ resarea, data = tract_rel))$r.squared
+c(units = r2_units, area = r2_area)
+```
+
+Population rises with residential units, and a straight line explains about `r percent(r2_units, 1)` of the variation in tract population (r of about `r round(sqrt(r2_units), 2)`; `r percent(r2_area, 1)` when residential floor area is used instead). The relationship is strongly positive and roughly linear for most tracts, but it is not purely linear. The flexible (loess) fit flattens for the largest tracts, the spread widens as tracts grow, and the straight line predicts about `r comma(round(coef(m_lin)[[1]], -2))` residents for a tract with no housing units, likely reflecting group quarters such as dorms, prisons and shelters. The downturn at the far right rests on only a handful of very large tracts, so it should be read as tentative. A straight line is a reasonable first approximation, but it is not the best model across the full range.
+
+### The NTAs with the Highest Buildings
+
+```{r}
+#| label: q8-height
+#| code-fold: true
+#| code-summary: "Show R code"
+
+nta_height <- pluto_clean |>
+  left_join(tract_lookup, by = "GEOID") |>
+  filter(!is.na(NTA2020), numfloors > 0) |>
+  group_by(NTAName, BoroName) |>
+  summarize(max_floors = max(numfloors),
+            p95_floors = quantile(numfloors, 0.95),
+            n_lots = n(), .groups = "drop")
+
+# Used in the text below
+max_row <- nta_height |> slice_max(max_floors, n = 1, with_ties = FALSE)
+top_p95 <- nta_height |> slice_max(p95_floors, n = 1, with_ties = FALSE)
+
+# Rank by the 95th percentile, which is not distorted by a single bad record
+q8 <- nta_height |>
+  arrange(desc(p95_floors)) |>
+  select(Neighborhood = NTAName, Borough = BoroName,
+         `95th percentile floors` = p95_floors, `Max floors` = max_floors,
+         Lots = n_lots) |>
+  head(10)
+
+heat_table(q8, "Neighborhoods with the tallest buildings (ranked by 95th percentile of floors)",
+           count_cols = c("95th percentile floors", "Max floors", "Lots"),
+           color_cols = c("Max floors", "95th percentile floors"),
+           low = "#fef9e7", high = "#b7950b")
+```
+
+The single tallest entry in PLUTO is `r round(max_row$max_floors)` floors in `r max_row$NTAName` (`r max_row$BoroName`). That is far taller than any real New York building, so it is almost certainly a data-entry error in PLUTO's `numfloors` field. To avoid being misled by a single bad record, neighborhoods are ranked by the 95th percentile of building height instead. By that measure, `r top_p95$NTAName` (`r top_p95$BoroName`) has the tallest buildings overall: 95% of its lots are at or below `r round(top_p95$p95_floors)` floors.
+
+### The Population Density Varies Across NYC
+```{r}
+#| label: q9-density-map
+#| code-fold: true
+#| code-summary: "Show R code"
+
+tract_map <- nyc_tracts |>
+  mutate(area_sqmi = as.numeric(st_area(st_geometry(nyc_tracts))) / 27878400,
+         density   = total_pop_estimate / area_sqmi)
+
+ggplot(tract_map) +
+  geom_sf(aes(fill = density), color = NA) +
+  scale_fill_viridis_c(trans = "sqrt", labels = comma, na.value = "grey90") +
+  labs(title = "Population density by census tract",
+       fill = "People per\nsq. mile") +
+  theme_void()
+```
+
+Population density is highest in Manhattan and the dense parts of the Bronx, Brooklyn and Queens, and lowest in Staten Island and in tracts that contain large parks, airports or industrial land. Some waterfront tracts include water area, which understates their density.
+
+### Number of New Yorkers Living in Primarily Commercial Areas
+```{r}
+#| label: q10-commercial
+#| code-fold: true
+#| code-summary: "Show R code"
+
+commercial <- tract_wide |>
+  inner_join(pluto_tract, by = "GEOID") |>
+  mutate(com_share = comarea / (comarea + resarea))
+
+q10 <- commercial |>
+  summarize(
+    `Residents in tracts over 50% commercial` = sum(total_pop_estimate[com_share > 0.5],  na.rm = TRUE),
+    `Residents in tracts over 75% commercial` = sum(total_pop_estimate[com_share > 0.75], na.rm = TRUE),
+    `All NYC residents`                       = sum(total_pop_estimate, na.rm = TRUE)
+  ) |>
+  pivot_longer(everything(), names_to = "Definition", values_to = "Residents") |>
+  mutate(`Share of NYC` = Residents / Residents[3])
+
+heat_table(q10, "New Yorkers living in primarily commercial areas",
+           count_cols = "Residents",
+           pct_cols   = "Share of NYC",
+           color_cols = "Share of NYC",
+           low = "#fdebd0", high = "#e67e22")
+```
+
+A tract counts as primarily commercial when commercial floor area is more than half (or three quarters) of its commercial plus residential floor area. About `r comma(q10$Residents[1])` New Yorkers (`r percent(q10[["Share of NYC"]][1], 0.1)`) live in tracts that pass the 50% test, and `r comma(q10$Residents[2])` (`r percent(q10[["Share of NYC"]][2], 0.1)`) live in tracts that pass the stricter 75% test. The answer depends on where the cutoff is set.
+
+## Final Insights and Deliverable
+
+```{r}
+#| label: t7-prep
+#| include: false
+#| message: false
+
+# Russian-ancestry residents by state, summed from the tract estimates
+state_share <- tract_tab |>
+  filter(variable == "russian") |>
+  mutate(state_code = str_sub(GEOID, 1, 2)) |>
+  group_by(state_code) |>
+  summarize(russian = sum(estimate, na.rm = TRUE), .groups = "drop") |>
+  left_join(distinct(tidycensus::fips_codes, state_code, state_name), by = "state_code") |>
+  mutate(share_of_us = russian / sum(russian)) |>
+  arrange(desc(share_of_us))
+
+ny_rank <- which(state_share$state_name == "New York")
+ny_pct  <- state_share$share_of_us[ny_rank]
+pa_pct  <- state_share$share_of_us[state_share$state_name == "Pennsylvania"]
+
+# Top 5 non-NYC metros (same rules as the EDA)
+q4_raw <- cbsa_wide |>
+  filter(!str_detect(NAME, "New York-Newark"),
+         total_pop_estimate >= 100000,
+         russian_estimate > 0,
+         russian_moe / russian_estimate < 0.3) |>
+  arrange(desc(russian_share)) |>
+  head(5)
+
+m <- function(pattern) q4_raw |> filter(str_detect(NAME, pattern))
+n_ny_in_top5 <- sum(str_detect(q4_raw$NAME, ", NY "))
+n_dakotas    <- sum(str_detect(top_metros$Area, ", (ND|SD) "))
+
+# U.S. total and NY vs. other metros
+us_file <- file.path(cache_dir, glue::glue("us_russian_{acs_year}_{acs_survey}.csv"))
+if (!file.exists(us_file)) {
+  get_acs(geography = "us",
+          variables = c(total_pop = "B01003_001", russian = russian_code),
+          year = acs_year, survey = acs_survey) |>
+    write_csv(us_file)
+}
+us_tab     <- read_csv(us_file, show_col_types = FALSE)
+us_russian <- us_tab |> filter(variable == "russian") |> pull(estimate)
+
+nyc_city      <- sum(nta_pop$russian_estimate)
+nyc_total_pop <- sum(nta_pop$total_pop_estimate)
+ny_metro      <- cbsa_wide |> filter(str_detect(NAME, "New York-Newark")) |> pull(russian_estimate)
+pct_city      <- nyc_city / us_russian
+pct_metro     <- ny_metro / us_russian
+
+other_metros <- cbsa_wide |>
+  filter(!str_detect(NAME, "New York-Newark")) |>
+  slice_max(russian_estimate, n = 5) |>
+  transmute(NAME, russian_estimate, pct_of_us = russian_estimate / us_russian)
+
+short <- function(x) str_extract(x, "^[^-,]+")   # "Los Angeles-Long Beach-..." -> "Los Angeles"
+```
+
+Thanks to the Library of Congress, we know that the very first Russians to reach what is now the United States were spotted in Alaska. Russian immigration spans more than two centuries, from the colonial roots of the 1700s, to the economic migrants and refugees of the late 1800s, and then to the urban and professionally skilled immigration of today.
+
+Despite these early movements, Russian is a relatively small ethnic group in the U.S. Out of roughly 335 million Americans, only `r comma(tract_russian_total)` people report Russian ancestry. That is less than 1% of the country's population (about `r percent(tract_russian_total / tract_pop_total, 0.1)`). Russian Americans are mostly found in the Northeast, as there is a bigger representation of the group in New York and Pennsylvania. New York State holds `r percent(ny_pct, 0.1)` of all Russian-ancestry residents, ranking number `r ny_rank` among the states, and Pennsylvania holds `r percent(pa_pct, 0.1)`. `r state_share$state_name[1]` has the largest share of any state, at `r percent(state_share$share_of_us[1], 0.1)`.
+
+The new Russian immigration that took place between 1890 and 1915 brought around 1.4 million Russians to the U.S., and many of them settled in urban areas for more opportunities. An article published in 2022 by Dr. Martha A. Sherwood, called *Russian and Soviet Immigrants*, studied the legacy and influence of Russian and Soviet immigrants on the U.S. Sherwood stated that in the 1900s, many Russian immigrants worked in towns as artisans and service workers, as opposed to agricultural workers like the earlier Russian immigrants in the 1800s. This may help explain why so many of their descendants are still found in metro areas such as New York City, Scranton PA and Bridgeport CT.
+
+New York stands out as the place to start. The New York metro area alone holds `r percent(pct_metro, 0.1)` of all Russian-ancestry residents, far ahead of any other metro, which makes it an outlier for analyzing how this ethnic group is spread across the U.S. The top 5 non-NYC metros with the largest share of Russian-ancestry residents are identified below. Bismarck in North Dakota has about `r comma(round(m("Bismarck")$russian_estimate, -2))` Russians (`r percent(m("Bismarck")$russian_share, 0.01)` of the metro's population). Scranton in Pennsylvania has about `r comma(round(m("Scranton")$russian_estimate, -2))` (`r percent(m("Scranton")$russian_share, 0.01)`). Kingston in New York has about `r comma(round(m("Kingston")$russian_estimate, -2))` (`r percent(m("Kingston")$russian_share, 0.01)`), Ithaca in New York has about `r comma(round(m("Ithaca")$russian_estimate, -2))` (`r percent(m("Ithaca")$russian_share, 0.01)`), and Bridgeport in Connecticut has about `r comma(round(m("Bridgeport")$russian_estimate, -2))` (`r percent(m("Bridgeport")$russian_share, 0.01)`). `r n_ny_in_top5` of the five are in New York State, which adds to the case for New York as the center. There is also a small pattern in the northern plains: `r n_dakotas` of the 10 metro and micro areas with the highest Russian share are in North or South Dakota. This is a snapshot of where people live today, so it cannot tell us how people moved over time, but it does show where the group is found.
+
+### Top 5 non-NYC Metros With the Largest Share of Russian Population
+
+To keep small and noisy places out, metros must have at least 100,000 residents and a margin of error below 30% of the Russian-ancestry estimate.
+
+```{r}
+#| label: t7-q4
+#| code-fold: true
+#| code-summary: "Show R code"
+
+q4 <- q4_raw |>
+  select(Metro = NAME, `Total population` = total_pop_estimate,
+         `Russian ancestry` = russian_estimate, `Margin of error` = russian_moe,
+         Share = russian_share)
+
+heat_table(q4, "Metros with the largest Russian-ancestry share (excluding NYC)",
+           count_cols = c("Total population", "Russian ancestry", "Margin of error"),
+           pct_cols   = "Share",
+           color_cols = "Share",
+           low = "#f3e8fd", high = "#7d3c98")
+```
+
+Widening the comparison to all U.S. residents reporting Russian ancestry makes the New York pull even clearer. The New York metro area ranks first, followed by `r short(other_metros$NAME[1])` and `r short(other_metros$NAME[2])`.
+
+### Comparison of U.S. Residents With Russian Ethnicity Living in NY vs Other Metros
+
+```{r}
+#| label: t7-q6
+#| code-fold: true
+#| code-summary: "Show R code"
+
+q6 <- bind_rows(
+  tibble(Area = "New York City (five boroughs)",     `Russian ancestry` = nyc_city),
+  tibble(Area = "New York metro area (includes NYC)", `Russian ancestry` = ny_metro),
+  other_metros |> transmute(Area = NAME, `Russian ancestry` = russian_estimate)
+) |>
+  mutate(`Share of US total` = `Russian ancestry` / us_russian)
+
+heat_table(q6,
+           paste0("Where US Russian-ancestry residents live (US total: ",
+                  format(us_russian, big.mark = ","), ")"),
+           count_cols = "Russian ancestry",
+           pct_cols   = "Share of US total",
+           color_cols = "Share of US total",
+           low = "#e8f8f5", high = "#117864")
+```
+
+`r percent(pct_city, 0.1)` of all U.S. residents reporting Russian ancestry live in New York City itself. The New York metro area as a whole, which includes the city plus its suburbs and northern New Jersey, holds `r percent(pct_metro, 0.1)`, so the rest of the metro area outside the five boroughs accounts for `r percent(pct_metro - pct_city, 0.1)`. The next largest metros are `r paste0(other_metros$NAME[1:3], " (", percent(other_metros$pct_of_us[1:3], 0.1), ")", collapse = "; ")`.
+
+The U.S.-level estimate (`r comma(us_russian)`) differs from the sum of the tract estimates (`r comma(tract_russian_total)`) by `r comma(abs(us_russian - tract_russian_total))` people, because the Census Bureau estimates each geographic level separately.
+
+### Where Russian Americans Live Across the U.S.
+
+The map below shows the share of residents reporting Russian ancestry in every metro and micro area in the contiguous U.S. The darkest areas are small places in the northern plains and the Northeast, so the share and the headcount tell two different stories: New York has the most people, while places like Bismarck have the highest share.
+
+```{r}
+#| label: t7-map-us
+#| code-fold: true
+#| code-summary: "Show R code"
+#| fig-height: 5
+
+metro_map <- cbsa_geo |>
+  mutate(GEOID = as.character(GEOID)) |>
+  left_join(cbsa_wide |>
+              mutate(GEOID = as.character(GEOID)) |>
+              select(GEOID, russian_share),
+            by = "GEOID")
+
+ggplot(metro_map) +
+  geom_sf(aes(fill = russian_share), color = NA) +
+  scale_fill_viridis_c(option = "plasma", trans = "sqrt", labels = percent,
+                       na.value = "grey90", end = 0.95) +
+  coord_sf(xlim = c(-125, -66), ylim = c(24, 50)) +
+  labs(title = "Share of residents reporting Russian ancestry, by metro area",
+       subtitle = "Contiguous United States; small areas have noisy estimates",
+       fill = "Share of\nresidents") +
+  theme_void()
+```
+
+### Where Russian Americans Live in New York City
+
+In New York City itself, `r comma(nyc_city)` residents, or `r percent(nyc_city / nyc_total_pop, 0.1)` of the city's `r comma(nyc_total_pop)` people, report Russian ancestry. They are mainly found along Brooklyn's southern shore. `r nta_top$Neighborhood[1]` leads the city, with `r percent(nta_top$Share[1], 0.1)` of its residents reporting Russian ancestry, followed by `r nta_top$Neighborhood[2]` (`r percent(nta_top$Share[2], 0.1)`) and `r nta_top$Neighborhood[3]` (`r percent(nta_top$Share[3], 0.1)`). Brighton Beach has long been nicknamed "Little Odessa," a name that dates to the Soviet emigration of the 1970s. `r sum(nta_top$Borough == "Brooklyn")` of the 10 neighborhoods with the highest shares are in Brooklyn, but the list also includes the Upper East and Upper West Sides in Manhattan and Forest Hills in Queens, so the community is not limited to one corner of the city.
+
+```{r}
+#| label: t7-map-nyc
+#| code-fold: true
+#| code-summary: "Show R code"
+#| fig-height: 6
+
+ggplot(nta_sf) +
+  geom_sf(aes(fill = russian_share), color = "white", linewidth = 0.1) +
+  scale_fill_viridis_c(option = "plasma", trans = "sqrt", labels = percent,
+                       na.value = "grey90", end = 0.95) +
+  labs(title = "Share of residents reporting Russian ancestry, by NYC neighborhood",
+       subtitle = "2020 Neighborhood Tabulation Areas; ACS 2020-2024",
+       fill = "Share of\nresidents") +
+  theme_void()
+```
+
+
+
+::: {.callout-note title="AI Usage Statement" collapse="true"}
+
+Agentic AI was utilized to develop the knowledge needed to write accurate and concise code for computing all necessary results. Specifically, AI was used to correct and add the appropriate syntax to each function, create visuals, and check grammars.
+
+The type of agentic AI used was ChatGPT.
+
+:::
+
+
+------------------------------------------------------------------------
+
+This work ©2025 by jiameimgny was initially prepared as a Mini-Project for
+STA 9750 at Baruch College. More details about this course can be found at
+[the course site](https://michael-weylandt.com/STA9750) and instructions for
+this assignment can be found at 
+[MP #03](https://michael-weylandt.com/STA9750/mini/mini03.html)
