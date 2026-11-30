@@ -1,6 +1,5 @@
 ---
-title: "Mini-Project 03 - Where My People At?"
-author: "jiameimgny"
+title: "Population Density Within the U.S."
 editor:
     mode: source
 format:
@@ -20,7 +19,6 @@ format:
 ```
 
 
-## Introduction
 
 #### JML Travel Publication 
 #### Welcomed by the New Colossus: An Atlas of American Communities
@@ -1116,8 +1114,3 @@ The type of agentic AI used was ChatGPT.
 
 ------------------------------------------------------------------------
 
-This work ©2025 by jiameimgny was initially prepared as a Mini-Project for
-STA 9750 at Baruch College. More details about this course can be found at
-[the course site](https://michael-weylandt.com/STA9750) and instructions for
-this assignment can be found at 
-[MP #03](https://michael-weylandt.com/STA9750/mini/mini03.html)
