@@ -1,5 +1,5 @@
 ---
-title:"What is the number of public charging stations for every electric vehicle in each borough?"
+title: "What is the number of public charging stations for every electric vehicle in each borough?"
 format:
   html:
     code-fold: true
