@@ -1,10 +1,5 @@
 ---
 title: "Population Density Within the U.S."
-editor:
-    mode: source
-format:
-    html:
-        code-fold: true
 ---
 
 ```{=html}
@@ -21,7 +16,7 @@ format:
 
 
 #### JML Travel Publication 
-#### Welcomed by the New Colossus: An Atlas of American Communities
+### Welcomed by the New Colossus: An Atlas of American Communities
 
 *November 2026*
 

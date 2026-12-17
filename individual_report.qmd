@@ -1,0 +1,425 @@
+---
+title:"What is the number of public charging stations for every electric vehicle in each borough?"
+format:
+  html:
+    code-fold: true
+    code-summary: "Show R code"
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+#| eval: false
+
+library(tidyverse)    
+library(readxl)      
+library(writexl)     
+library(lubridate)    
+library(here)         
+library(scales)      # axis labels
+library(patchwork)   
+library(ggrepel)     # non-overlapping labels
+```
+
+
+## Introduction
+
+Climate change is often a trade off, especially in metropolitan areas. In New York City, according to the Mayor's Office of Climate & Environmental Justice (<https://www.nyc.gov/content/climate/pages/>), transportation is responsible for almost 30% of the city's greenhouse gas emissions (GHGs), and most of it comes from passenger cars. Electric vehicles (EVs) are a relatively positive addition compared to gas powered vehicles, but an EV is only as useful as the places where its owner can charge it.
+
+This report is my individual part of a group research project by students at Baruch College. The group's **overarching question** is:
+
+> What is the relationship between air quality in NYC and government initiatives for electric vehicle adoption and infrastructure?
+
+The group's summary report ([summary_report.html](https://tmg-t.github.io/STA9750-2026-FALL/summary_report.html#fig-charging)) breaks this into five specific questions. Mine is the fourth:
+
+> How many public charging stations exist per vehicle in each borough, and how has that changed from 2021 to 2025?
+
+This report cleans the charging station data, explores it, tests the main relationships, and connects the result to air quality. Figure 4 of the group report shows the same ratio, and the numbers are very close.
+
+### Background on charging levels
+
+According to the NYC Department of Transportation (<https://www.nyc.gov/html/dot/html/motorist/electric-vehicles.shtml#/charging>), Level 1 charges 5 miles of range per hour, Level 2 charges 20 miles per hour, and Level 3 (DC Fast Charge) charges 30 miles per 10 minutes. The program NYC develops to build a public network of Level 2 and DC fast chargers is known as PlugNYC.
+
+## Data Acquisition
+
+### Sources
+
+| Data | Source | How it was obtained |
+|---|---|---|
+| Public charging station records (4,301 rows, 22 columns) | U.S. DOE Alternative Fuels Data Center (AFDC) station locator, also embedded on the NYSERDA Electric Vehicle Station Locator | Manual export from <https://afdc.energy.gov/data_download> |
+| Registered EVs by borough, 2021–2025 | Atlas EV Hub / NY DMV registration snapshots, as used in the group report (Figure 1) | Annual table typed into R |
+| Air quality (PM2.5, NO2, O3) by borough, 2020–2024 | NYC Environment & Health Data Portal, prepared by the group | `air_quality_ev_rebate_data.csv` |
+| Curbside Level 2 locations | NYC DOT public list | Excel download, used as a cross-check |
+
+: Data sources used in this report. {#tbl-sources}
+
+To count as government infrastructure, the charging station must be public and not private. The NYSERDA Electric Vehicle Station Locator map is well categorized, but it only displays the result. To get the excel file, the user goes to the Alternative Fuels Data Center (AFDC) download page and puts in the same filters: fuel type electric, location New York City, station type public, and historical date 01/01/2021. This is a **manual download of a static file**. AFDC also has a web API, which would let the report refresh itself.
+
+### Step 1: Import the raw file
+
+The user loads the downloaded excel file into R as the raw data. `file.choose()` is replaced with a project-relative path so the script can run on its own.
+
+```{r}
+#| label: import-data
+#| eval: false
+
+# Read the raw AFDC export from the project's data/ folder
+charging_raw <- read_excel(here("data", "afdc_stations_nyc.xlsx"))
+
+# Structure of the raw table: 4,301 rows x 22 columns
+glimpse(charging_raw)
+
+# Convert the open date so stations can be counted by year
+charging_raw <- charging_raw |>
+  mutate(open_date = as.Date(`Open Date`))
+```
+
+### Step 2: Keep public stations and assign every row to a borough
+
+The data has locations such as LIC, Flushing and Astoria, so every row has to be sorted into one of the five boroughs. One function does this in two passes: ZIP code ranges first because they are the most reliable, then a city name match as the fallback. Rows that still do not match become `NA`, so they show up in the checks.
+
+```{r}
+#| label: five-boroughs
+#| eval: false
+
+# Assign one of the five boroughs from ZIP code, falling back to city name.
+assign_borough <- function(zip, city) {
+  zip_int    <- as.integer(zip)
+  city_clean <- city |> tolower() |> str_replace_all("[[:punct:]]", "") |> str_trim()
+
+  case_when(
+    # 1. ZIP ranges (most reliable)
+    between(zip_int, 10001, 10282) ~ "Manhattan",
+    between(zip_int, 10301, 10314) ~ "Staten Island",
+    between(zip_int, 10451, 10475) ~ "Bronx",
+    between(zip_int, 11201, 11256) ~ "Brooklyn",
+    zip_int %in% c(11004, 11005) |
+      between(zip_int, 11101, 11120) |
+      between(zip_int, 11351, 11697) ~ "Queens",
+    # 2. City-name fallback
+    str_detect(city_clean, "bronx|riverdale|williamsbridge") ~ "Bronx",
+    str_detect(city_clean, "brooklyn|greenpoint|red hook|sunset park") ~ "Brooklyn",
+    str_detect(city_clean, "staten island|midland beach|south beach") ~ "Staten Island",
+    str_detect(city_clean, "manhattan|washington heights|new york|^ny$") ~ "Manhattan",
+    str_detect(city_clean, "queens|queems|astoria|bayside|elmhurst|far rockaway|rockaway|flushing|forest hills|glendale|howard beach|jackson heights|jamaica|kew gardens|^lic$|long island|maspeth|middle village|ozone park|rego park|rosedale|sunnyside|whitestone|woodhaven|woodside") ~ "Queens",
+    TRUE ~ NA_character_
+  )
+}
+
+# Keep every "Public..." access category (Public, Call ahead, Credit card at all times)
+public_charging_stations <- charging_raw |>
+  filter(str_detect(`Groups With Access Code`, "^Public")) |>
+  mutate(City_original = City,
+         borough       = assign_borough(ZIP, City),
+         City          = borough)
+```
+
+### Step 3: Quality checks
+
+Check that each row was assigned to a borough, count the distinct stations behind the records, and save the clean data.
+
+```{r}
+#| label: quality-checks
+#| eval: false
+
+# 1. Should show only the five boroughs
+count(public_charging_stations, borough)
+
+# 2. Anything the two-pass rule could not place
+public_charging_stations |>
+  filter(is.na(borough)) |>
+  count(City_original, ZIP, sort = TRUE)
+
+# 3. Records versus distinct stations
+public_charging_stations |>
+  summarise(total_public_records  = n(),
+            unique_public_stations = n_distinct(ID))
+
+# Save the cleaned table for later steps
+write_xlsx(public_charging_stations, here("data", "all_boroughs_sorted.xlsx"))
+```
+
+## Cleaning and Quality Control
+
+The access field has capitalization variants, so filtering for `"public"` returned nothing. Matching on `^Public` fixed this and keeps Public (3,882 rows), call ahead (11) and credit card at all times (123). @tbl-funnel shows the steps.
+
+| Stage | Rows | What changed |
+|---|---:|---|
+| Raw AFDC export | 4,301 | 22 columns, all access types |
+| After keeping public access codes | 4,016 | 285 private or restricted rows removed |
+| Unmatched boroughs | 0 | every public row received a borough |
+| Distinct station IDs | 843 | about 4.76 rows per station |
+
+: From raw export to analysis table. {#tbl-funnel}
+
+The key quality finding is that a **row is not a station**. The file lists several rows per station ID, so rows are called "records" and distinct IDs "stations". Records per station differ by borough, so counting rows favors some boroughs.
+
+| Borough | Public records | Unique stations | Records per station |
+|---|---:|---:|---:|
+| Bronx | 324 | 49 | 6.61 |
+| Brooklyn | 832 | 172 | 4.84 |
+| Manhattan | 1,665 | 387 | 4.30 |
+| Queens | 1,099 | 202 | 5.44 |
+| Staten Island | 96 | 33 | 2.91 |
+| **New York City** | **4,016** | **843** | **4.76** |
+
+: Records versus distinct stations by borough. {#tbl-records}
+
+Two more checks were made against outside sources.
+
+- **Curbside cross-check.** The NYC DOT curbside list has 88 Level 2 chargers at 31 locations (Bronx 12, Brooklyn 50, Manhattan 12, Queens 14), matching DOT's August 2026 announcement. An earlier pilot evaluation counted 100 chargers at 35 locations, so counts need dates.
+- **Two EV counts disagree.** The group's air-quality file has an `ev_count` column based on rebates. For the Bronx in 2023 it shows 1,489 EVs, while registrations show 3,781. This report uses registrations.
+
+One last consistency check: the five borough tables add up to the citywide table. Their 2025 cumulative records (289 + 788 + 1,632 + 896 + 94) equal the citywide 3,699. Staten Island has 94 records in the 2021–2025 window against 96 in @tbl-records, so 2 Staten Island records were opened outside the window or have no open date.
+
+## Exploratory Data Analysis
+
+Five patterns came out of the exploration, and each one shaped the analysis that follows.
+
+### Finding 1: Charging records rose steadily while the number of EVs rose faster
+
+From 2021 to 2025, NYC's cumulative public charging records grew about 2.7 times (1,347 to 3,699), while registered EVs grew about 4.2 times (18,852 to 79,321). The code below builds the station records.
+
+```{r}
+#| label: station-records
+#| eval: false
+
+# Citywide: new and cumulative records per opening year, restricted to 2021-2025
+public_yearly_growth <- public_charging_stations |>
+  mutate(open_year = year(open_date)) |>
+  filter(!is.na(open_year)) |>
+  count(open_year, name = "new_records") |>
+  arrange(open_year) |>
+  mutate(cumulative_records = cumsum(new_records)) |>   # cumulate BEFORE filtering
+  filter(open_year >= 2021, open_year <= 2025)
+
+# By borough: complete() adds zero-years so every borough has all 5 years
+yr_min <- min(year(public_charging_stations$open_date), na.rm = TRUE)
+
+public_yearly_growth_borough <- public_charging_stations |>
+  filter(!is.na(borough), !is.na(open_date)) |>
+  mutate(open_year = year(open_date)) |>
+  count(borough, open_year, name = "new_records") |>
+  complete(borough, open_year = yr_min:2025, fill = list(new_records = 0)) |>
+  group_by(borough) |>
+  arrange(open_year, .by_group = TRUE) |>
+  mutate(cumulative_records = cumsum(new_records)) |>
+  ungroup() |>
+  filter(open_year >= 2021, open_year <= 2025)
+```
+
+![Cumulative public charging records in New York City, 2021–2025. The dashed line is the fitted trend (r = 0.997).](images/growth_citywide.png){#fig-growth fig-alt="Line chart of cumulative public charging records rising from 1,347 in 2021 to 3,699 in 2025."}
+
+@fig-growth is nearly a straight line, about 590 new records a year. The 2021 value includes stations opened earlier, because the code adds up before it filters. @fig-borough splits this by borough. Manhattan has the most from start to end, with 1,632 records in 2025 (about 44% of the 3,699), then Queens (896), Brooklyn (788), the Bronx (289) and Staten Island (94).
+
+![Cumulative public charging records by borough, 2021–2025.](images/cumulative_by_borough.png){#fig-borough fig-alt="Line chart of cumulative charging records by borough; Manhattan is highest, Staten Island lowest."}
+
+### Finding 2: Manhattan is always first and Staten Island always last, and the ratio is falling
+
+@fig-ratio divides cumulative records by registered EVs (per 1,000). The values are in @tbl-ratio.
+
+![Public charging records per 1,000 registered EVs by borough, 2021–2025.](images/records_per_1000_evs.png){#fig-ratio fig-alt="Line chart of records per 1,000 EVs: Manhattan near 140–160, other boroughs between 9 and 62."}
+
+| Year | Bronx | Brooklyn | Manhattan | Queens | Staten Island |
+|---|---:|---:|---:|---:|---:|
+| 2021 | 59.2 | 55.3 | 143.9 | 41.7 | 20.1 |
+| 2022 | 61.8 | 58.4 | 159.6 | 51.5 | 17.4 |
+| 2023 | 32.3 | 40.9 | 155.9 | 28.6 | 13.5 |
+| 2024 | 33.9 | 37.9 | 154.3 | 25.4 | 9.7 |
+| 2025 | 51.5 | 39.7 | 140.0 | 27.7 | 9.6 |
+
+: Public charging records per 1,000 registered EVs by borough. {#tbl-ratio}
+
+Citywide the ratio fell from 71.4 in 2021 to 46.6 in 2025. Manhattan stays far ahead with 140 records per 1,000 EVs in 2025, against 52 in the Bronx, 40 in Brooklyn, 28 in Queens and about 10 in Staten Island. Every borough ended below its 2021 level. Manhattan's drop is small (about 3%), the Bronx fell 13%, Brooklyn 28%, Queens 34% and Staten Island 52%. The Bronx and Brooklyn swap places, but Manhattan is always first and Staten Island always last. Four boroughs peaked in 2022 (Staten Island in 2021), before the jump in registrations in 2023 pulled the ratio down.
+
+### Finding 3: EVs and chargers sit in different boroughs
+
+Manhattan holds about 15% of the city's registered EVs but about 46% of its distinct stations (387 of 843). Queens is the opposite, with about 41% of the EVs but only about 24% of the stations (202 of 843).
+
+| Borough | Registered EVs, 2025 | Share of EVs | Unique stations | Share of stations | EVs per station |
+|---|---:|---:|---:|---:|---:|
+| Bronx | 5,608 | 7.1% | 49 | 5.8% | 114 |
+| Brooklyn | 19,855 | 25.0% | 172 | 20.4% | 115 |
+| Manhattan | 11,664 | 14.7% | 387 | 45.9% | 30 |
+| Queens | 32,357 | 40.8% | 202 | 24.0% | 160 |
+| Staten Island | 9,837 | 12.4% | 33 | 3.9% | 298 |
+
+: Where the vehicles are and where the stations are. Stations are counted over all years against 2025 EVs. {#tbl-share}
+
+In stations per 1,000 EVs, Staten Island has about 3.4, Queens 6.2, the Bronx and Brooklyn 8.7 each and Manhattan about 33. This is the same order as for records, except that the Bronx and Brooklyn tie.
+
+### Finding 4: Stations and EVs grew at different times, and the expansion moved
+
+New charging records peaked in 2022 (715) and then stayed between 475 and 583. New registered EVs peaked a year later, in 2023 (24,224 added). The totals look tightly linked, but the yearly additions barely move together.
+
+The expansion also moved. Manhattan added 322 records in 2022 but only 45 in 2025, while the Bronx went from 29 in 2021 to 121 in 2025. @fig-index sets each borough's 2021 value to 100.
+
+![Growth of charging records and registered EVs, indexed to 2021 = 100.](images/indexed_growth.png){#fig-index fig-alt="Five small line charts; in each borough except Manhattan the EV line rises above the stations line."}
+
+Only in Manhattan does the stations line keep up with the EV line. In Staten Island, EVs grew about five times against two and a half for stations.
+
+*Next step:* totals and yearly additions are tested separately, and year-adjusted air quality tests are added.
+
+### Finding 5: Air quality moves with the year more than with the borough
+
+The year alone explains 85% of the variation in the yearly change in PM2.5, 70% for ozone and 42% for NO2, so the boroughs mostly move together. For example, PM2.5 rose in every borough in 2023 and fell in 2024. A borough adding chargers in a year when the whole city's air improves would look like a success either way.
+
+## Analysis
+
+The tests use `cor.test` and `lm`, plus a permutation function. It shuffles one variable many times to see how often chance alone gives a correlation as large as the one observed.
+
+```{r}
+#| label: regression
+#| eval: false
+
+# EV registrations (annual table: Year, five boroughs, NYC Total, NYC New)
+ev_raw <- read_excel(here("data", "ev_registrations.xlsx")) |>
+  rename_with(\(x) x |> tolower() |> str_replace_all(" ", "_"))
+
+ev_citywide <- ev_raw |> transmute(year, ev_total = nyc_total, ev_new = nyc_new)
+
+# Borough table in long format, renamed to match the stations table
+ev_borough <- ev_raw |>
+  select(year, bronx, brooklyn, manhattan, queens, staten_island) |>
+  pivot_longer(-year, names_to = "borough", values_to = "cumulative_evs") |>
+  mutate(borough = recode(borough,
+                          bronx = "Bronx", brooklyn = "Brooklyn", manhattan = "Manhattan",
+                          queens = "Queens", staten_island = "Staten Island"))
+
+# Citywide comparison: cumulative records against registered EVs
+nyc_compare <- public_yearly_growth |>
+  rename(year = open_year) |>
+  inner_join(ev_citywide, by = "year")
+
+# Pre-packaged inference: correlation and linear model
+cor.test(nyc_compare$cumulative_records, nyc_compare$ev_total)
+r_value <- cor(nyc_compare$cumulative_records, nyc_compare$ev_total)
+fit     <- lm(ev_total ~ cumulative_records, data = nyc_compare)
+summary(fit); confint(fit)
+
+# Permutation test: how often does a shuffled series correlate this strongly?
+perm_r <- function(x, y, B = 10000) {
+  r0 <- cor(x, y)
+  rs <- replicate(B, cor(x, sample(y)))
+  c(r = r0, p = mean(abs(rs) >= abs(r0)))
+}
+perm_r(nyc_compare$new_records, nyc_compare$ev_new)   # year-by-year additions
+
+# Scatter with fitted line and r / R-squared annotation
+ggplot(nyc_compare, aes(cumulative_records, ev_total)) +
+  geom_point(size = 3, colour = "#1f3fae") +
+  geom_smooth(method = "lm", se = FALSE, linetype = "dashed", colour = "grey35") +
+  geom_text_repel(aes(label = year), fontface = "bold") +
+  annotate("text", x = -Inf, y = Inf, hjust = -0.1, vjust = 1.5,
+           label = paste0("r = ", round(r_value, 3), "   R² = ", round(r_value^2, 3))) +
+  labs(x = "Cumulative public charging records", y = "Total EVs registered") +
+  theme_minimal()
+```
+
+### Stock against stock
+
+![Registered EVs against cumulative public charging records, New York City, 2021–2025.](images/ev_vs_records.png){#fig-scatter fig-alt="Scatter of five yearly points on a rising dashed line, r = 0.984."}
+
+Registered EVs and cumulative charging records rise almost in lockstep: r = 0.984 and R² = 0.969 (@fig-scatter). With only five points the 95% interval for r is wide, 0.78 to 0.999. Each additional record goes with about 28 more registered EVs (95% interval about 19 to 37).
+
+This does not show which one leads. Both series go up every year, and any two rising series will correlate strongly. Year itself correlates with cumulative records at r = 0.997.
+
+### Is the ratio really falling?
+
+A regression of records per 1,000 EVs on year, with a separate starting point for each borough (25 observations), estimates a drop of 3.8 per year (95% interval −6.3 to −1.3, p = 0.004). Observations within a borough are not independent, so the real uncertainty is larger.
+
+### Charging expansion and air quality
+
+There are 20 observations per pollutant (five boroughs times the years 2021–2024). @tbl-aq shows the results.
+
+| Pollutant | r (new records, change in pollutant) | 95% CI | Permutation p | Year-adjusted r | Year-adjusted permutation p |
+|---|---:|---|---:|---:|---:|
+| Fine particles (PM2.5) | −0.14 | −0.55 to 0.32 | 0.55 | 0.04 | 0.88 |
+| Nitrogen dioxide (NO2) | −0.02 | −0.46 to 0.42 | 0.93 | −0.05 | 0.83 |
+| Ozone (O3) | 0.04 | −0.41 to 0.47 | 0.87 | −0.21 | 0.37 |
+
+: Relationship between a borough's new charging records and its yearly change in pollution (five boroughs, 2021–2024). {#tbl-aq}
+
+None of them can be told apart from zero. A regression that controls for year gives slopes of about +0.01 (PM2.5), −0.04 (NO2) and −0.27 (ozone) per 100 new records, and each is smaller than its standard error. @fig-aq shows the same thing: a very slight downward slope for PM2.5, a flat line for NO2 and a slight upward slope for ozone.
+
+![New public charging records in a year against that year's change in each pollutant, by borough, 2021–2024 (includes Staten Island).](images/air_quality_scatter.jpeg){#fig-aq fig-alt="Three scatter panels (PM2.5, NO2, ozone) with nearly flat dashed trend lines."}
+
+```{r}
+#| label: air-quality
+#| eval: false
+
+# Join yearly borough charging additions to the air-quality changes
+aq <- read_csv(here("data", "air_quality_ev_rebate_data.csv")) |>
+  filter(!is.na(borough), borough != "NA") |>
+  transmute(pollutant = Name, borough, year = Time.Period, pollution_diff)
+
+d <- public_yearly_growth_borough |>
+  rename(year = open_year) |>
+  inner_join(aq, by = c("borough", "year")) |>
+  filter(!is.na(pollution_diff))
+
+# Raw and year-adjusted (within-year) correlations per pollutant
+d |>
+  group_by(pollutant, year) |>
+  mutate(rec_dm = new_records - mean(new_records),
+         pol_dm = pollution_diff - mean(pollution_diff)) |>
+  group_by(pollutant) |>
+  summarise(r_raw = cor(new_records, pollution_diff),
+            r_adj = cor(rec_dm, pol_dm))
+```
+
+## Discussion of the Specific Question
+
+**How many public charging stations exist per vehicle in each borough?** Not many, and the number is going down. In 2025 there were about 138 public charging records per 1,000 registered EVs in Manhattan, 52 in the Bronx, 39 in Brooklyn, 28 in Queens and about 9 in Staten Island. In 2021 the numbers were about 144, 59, 55, 42 and 20. Counted as distinct stations, that is roughly 30 EVs per station in Manhattan against 298 in Staten Island.
+
+The supply cannot keep up with the demand in any borough, because records grew about 2.7 times while EVs grew about 4.2 times. The gap between boroughs is large. Manhattan's ratio is roughly 15 times Staten Island's, and Manhattan is first and Staten Island last in every year. The newest expansion is going to the boroughs that were behind: Manhattan's yearly additions dropped sharply while the Bronx's more than quadrupled.
+
+## Discussion of the Overarching Question
+
+Public charging has grown steadily, through PlugNYC and the curbside program, and it grew alongside EV registrations. However, no link could be found between where and when chargers were added and how air quality changed in each borough. This agrees with the group's conclusion of only slight, mixed and non-causal improvement.
+
+This does not prove that charging stations have no effect on air. The window has only four year-to-year changes, weather and regional sources move all the boroughs together, and EVs were only 8.3% of new NYC registrations in the latest DOT figures. Stations are also an *enabling* investment, so the benefit comes later, through gasoline not burned.
+
+The better link is an indirect one. EVs only cut emissions when owners can charge them, so the borough gaps matter most in Staten Island and Queens, which have the most EVs per station.
+
+## Plan for Future Work
+
+Next, the manual download should be replaced with an API request, and the analysis moved from borough to ZIP code, which fits how pollution varies better.
+
+What determines which area(s) throughout the boroughs get new stations? In August 2026, NYC DOT announced 600 new charging points over three years "in high-density neighborhoods that lack access, with concentration of TLC drivers," and New Yorkers can give feedback on possible new sites online (<https://www.nyc.gov/html/dot/html/pr2026/expansion-of-curbside-electric-vehicle-charging.shtml>). It says the expansion "also seeks to provide access to public charging in low- and moderate-income communities where private charging companies have made few investments." The 88 existing curbside points are occupied by an EV over 70% of the time. The findings agree with this direction, since the Bronx and Queens are where charging is thinnest compared with the number of vehicles.
+
+EV infrastructure planning expands into rural areas for bigger impact. The U.S. DOT rural EV toolkit (<https://www.transportation.gov/rural/ev/toolkit/ev-infrastructure-planning>) describes 3 levels of planning: corridor, community and site level. It also matters what is driving the installation of EV infrastructure. A 2019 MIT study, cited in USDOT's *Climate Strategies that Work*, found that the same EV charged in Washington state produced about 70% fewer lifecycle emissions than in West Virginia, because Washington's grid is almost 90% less carbon intensive.
+
+### Funding
+
+Regardless of which level of charging station is built, there needs to be significant capital in place. A variety of federal, state and local funding and financing options can be used (<https://www.transportation.gov/rural/ev/toolkit/ev-infrastructure-funding-and-financing>).
+
+## Reproducibility and Attribution
+
+The EV and air-quality data are the group's shared files. The cleaning, borough assignment, tests, figures and tables in this report are my own.
+
+## References
+
+- NYC Mayor's Office of Climate & Environmental Justice. <https://www.nyc.gov/content/climate/pages/>
+- U.S. Department of Energy, Alternative Fuels Data Center, data download. <https://afdc.energy.gov/data_download>
+- NYSERDA, Electric Vehicle Station Locator. <https://www.nyserda.ny.gov/All-Programs/Drive-Clean-Rebate-For-Electric-Cars-Program/Charging-Options/Electric-Vehicle-Station-Locator>
+- NYC DOT, Electric vehicles page. <https://www.nyc.gov/html/dot/html/motorist/electric-vehicles.shtml#/charging>
+- NYC DOT, expansion of curbside electric vehicle charging (August 2026). <https://www.nyc.gov/html/dot/html/pr2026/expansion-of-curbside-electric-vehicle-charging.shtml>
+- U.S. DOT, rural EV toolkit: infrastructure planning; funding and financing. <https://www.transportation.gov/rural/ev/toolkit/ev-infrastructure-planning>
+- U.S. DOT, *Climate Strategies that Work* (citing the 2019 MIT Energy Initiative study).
+- Group summary report, STA 9750 Fall 2026. <https://tmg-t.github.io/STA9750-2026-FALL/summary_report.html>
+
+
+::: {.callout-note title="AI Usage Statement" collapse="true"}
+
+## AI Usage Statement
+
+Agentic AI was utilized to develop the knowledge needed to write accurate and concise code for computing all necessary results. Specifically, AI was used to correct and add the appropriate syntax to each function.
+
+The type of agentic AI used was ChatGPT.
+
+::: 
